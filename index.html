@@ -461,6 +461,7 @@ table.pricetable tr.roomsub td{font-weight:700;color:var(--navy);border-bottom:2
       <div id="o_roomsList"></div>
       <button class="btn btn-outline" id="btnAddOfferRoom">+ Weiteres Zimmer hinzufügen</button>
       <label class="check-row" id="o_showImagesRow" style="display:none;"><input type="checkbox" id="o_showImages" checked> Zimmerbilder im Angebot anzeigen</label>
+      <label class="check-row"><input type="checkbox" id="o_showCancellation" checked> Stornierungsbedingungen im Angebot anzeigen</label>
 
       <h3>Zusatzleistungen</h3>
       <div id="o_services"></div>
@@ -1902,6 +1903,7 @@ function computeOffer(){
     checkIn: checkIn, checkOut: checkOut, nights: nights,
     roomItems: roomItems,
     showImages: document.getElementById("o_showImages").checked,
+    showCancellation: document.getElementById("o_showCancellation").checked,
     adults: totalAdults, children: totalChildCounts,
     serviceItems: serviceItems, servicesTotal: servicesTotal,
     roomTotal: roomTotal, taxTotal: taxTotal,
@@ -2147,6 +2149,8 @@ function renderPreview(offer){
     '</tbody></table>'+
   '</div>'+
   (function(){
+    // hidden on request per offer; older archived offers default to visible
+    if(offer.showCancellation===false) return '';
     var distinctRateIds = [];
     items.forEach(function(it){ if(distinctRateIds.indexOf(it.rateId)<0) distinctRateIds.push(it.rateId); });
     var blocks = "";
