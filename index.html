@@ -260,6 +260,14 @@ table.pricetable tr.roomsub td{font-weight:700;color:var(--navy);border-bottom:2
 .roomimg-thumb button{position:absolute;top:-7px;right:-7px;width:22px;height:22px;border-radius:50%;border:none;background:var(--danger);color:#fff;font-size:12px;line-height:1;display:flex;align-items:center;justify-content:center;}
 .doc-images{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;page-break-inside:avoid;}
 .doc-images img{width:100%;height:150px;object-fit:cover;border-radius:8px;display:block;}
+.pdf-render{position:absolute;left:0;top:0;z-index:-1;background:#fff;color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",Roboto,Segoe UI,Helvetica,Arial,sans-serif;}
+.pdf-photo{height:150px;border-radius:8px;background-size:cover;background-position:center;}
+.pdf-overlay{position:fixed;inset:0;z-index:500;background:rgba(26,39,68,.55);display:none;align-items:center;justify-content:center;padding:20px;}
+.pdf-overlay-box{background:var(--white);border-radius:var(--radius);padding:22px 20px;max-width:340px;width:100%;text-align:center;box-shadow:0 10px 30px rgba(0,0,0,.25);}
+.pdf-overlay-box p{margin:0 0 14px;color:var(--navy);}
+.pdf-overlay-box .btn{width:100%;margin-top:8px;}
+.pdf-spinner{width:34px;height:34px;margin:4px auto 14px;border-radius:50%;border:3px solid var(--sand);border-top-color:var(--gold);animation:pdfspin .8s linear infinite;}
+@keyframes pdfspin{to{transform:rotate(360deg);}}
 .center{text-align:center;}
 .mt8{margin-top:8px;}
 .mb0{margin-bottom:0;}
@@ -488,7 +496,7 @@ table.pricetable tr.roomsub td{font-weight:700;color:var(--navy);border-bottom:2
   <!-- ===================== TAB: VORSCHAU ===================== -->
   <section class="tabpage" id="tab-preview">
     <div class="btnrow no-print mt8" style="margin-bottom:12px;">
-      <button class="btn btn-gold btn-sm" id="btnPrint" style="flex:1;">🖨️ Drucken / PDF</button>
+      <button class="btn btn-gold btn-sm" id="btnPrint" style="flex:1;">📄 PDF erstellen</button>
       <button class="btn btn-outline btn-sm" id="btnMail" style="flex:1;">✉️ Per E-Mail</button>
       <button class="btn btn-outline btn-sm" id="btnSaveArchive" style="flex:1;">💾 Archivieren</button>
     </div>
@@ -2186,9 +2194,170 @@ function renderPreview(offer){
   document.getElementById("btnSaveArchive").style.display = offer.saved ? "none" : "flex";
 }
 
+/* ---------- PDF generation ----------
+   iOS ignores window.print() in Home-Screen web apps, so the PDF is built
+   in the page: the offer is rendered to a canvas (html2canvas), cut into
+   A4 pages at block/row boundaries and packed into a PDF (jsPDF). The
+   libraries live in vendor/ and are only loaded when needed. */
+function loadScriptOnce(src){
+  return new Promise(function(resolve, reject){
+    var s = document.createElement("script");
+    s.src = src;
+    s.onload = resolve;
+    s.onerror = function(){ reject(new Error("Datei konnte nicht geladen werden: "+src)); };
+    document.head.appendChild(s);
+  });
+}
+var pdfLibsPromise = null;
+function loadPdfLibs(){
+  if(window.html2canvas && window.jspdf) return Promise.resolve();
+  if(!pdfLibsPromise){
+    pdfLibsPromise = Promise.all([loadScriptOnce("vendor/html2canvas.min.js"), loadScriptOnce("vendor/jspdf.umd.min.js")])
+      .catch(function(e){ pdfLibsPromise = null; throw e; });
+  }
+  return pdfLibsPromise;
+}
+
+var PDF_MARGIN_MM = 15, PDF_CONTENT_MM = 180, PDF_PAGE_CONTENT_H_MM = 267;
+var PDF_CONTENT_PX = 680; // CSS width the offer is laid out at for the PDF
+
+function pdfOverlay(html){
+  var ov = document.getElementById("pdfOverlay");
+  if(!ov){
+    ov = document.createElement("div");
+    ov.id = "pdfOverlay";
+    ov.className = "pdf-overlay";
+    document.body.appendChild(ov);
+  }
+  ov.innerHTML = '<div class="pdf-overlay-box">'+html+'</div>';
+  ov.style.display = "flex";
+  return ov;
+}
+function closePdfOverlay(){
+  var ov = document.getElementById("pdfOverlay");
+  if(ov) ov.style.display = "none";
+}
+
+function pdfFileName(offer){
+  var guest = (offer.guestName||"").replace(/[^A-Za-z0-9ÄÖÜäöüßČčĆćĐđŠšŽž]+/g,"_").replace(/^_+|_+$/g,"");
+  return "Angebot_Villa_Cascada" + (guest ? "_"+guest : "") + "_" + (offer.checkIn||"") + ".pdf";
+}
+
+function buildOfferPdf(){
+  var host = document.createElement("div");
+  host.className = "pdf-render";
+  host.style.width = PDF_CONTENT_PX + "px";
+  host.innerHTML = document.getElementById("offerPreview").innerHTML;
+  host.querySelectorAll(".no-print").forEach(function(el){ el.remove(); });
+  // html2canvas ignores object-fit, so cropped photos become background images
+  host.querySelectorAll(".doc-images img").forEach(function(img){
+    var d = document.createElement("div");
+    d.className = "pdf-photo";
+    d.style.backgroundImage = 'url("'+img.getAttribute("src")+'")';
+    img.parentNode.replaceChild(d, img);
+  });
+  document.body.appendChild(host);
+
+  var imgs = Array.prototype.slice.call(host.querySelectorAll("img"));
+  var ready = Promise.all(imgs.map(function(im){
+    return im.complete ? Promise.resolve() : new Promise(function(r){ im.onload = im.onerror = r; });
+  }));
+
+  return ready.then(function(){
+    var hostTop = host.getBoundingClientRect().top;
+    var totalH = host.scrollHeight;
+    // possible page breaks: before blocks, rows and paragraphs, never directly after a heading
+    // and not between a table header and its first row
+    var cands = [];
+    host.querySelectorAll(".doc-header,.doc-title,.doc-block,.doc-block > *,.pricetable tbody tr,.guest-grid > div,.pdf-photo,.greeting,.doc-footer,.warn").forEach(function(el){
+      var prev = el.previousElementSibling;
+      if(prev && prev.tagName === "H4") return;
+      if(el.tagName === "TR" && !prev) return;
+      cands.push(el.getBoundingClientRect().top - hostTop);
+    });
+    var pxPerMm = PDF_CONTENT_PX / PDF_CONTENT_MM;
+    var pageH = PDF_PAGE_CONTENT_H_MM * pxPerMm;
+    var breaks = [0], start = 0;
+    while(totalH - start > pageH){
+      var limit = start + pageH, best = null;
+      cands.forEach(function(y){ if(y > start + 60 && y <= limit && (best === null || y > best)) best = y; });
+      if(best === null) best = limit;
+      breaks.push(best);
+      start = best;
+    }
+    breaks.push(totalH);
+
+    // keep the canvas below iOS's ~16.7 MP limit
+    var scale = Math.min(2, Math.sqrt(16000000 / (PDF_CONTENT_PX * totalH)));
+    return window.html2canvas(host, {scale: scale, backgroundColor: "#ffffff", logging: false, useCORS: true,
+                                     scrollX: 0, scrollY: -window.scrollY, windowWidth: document.documentElement.clientWidth})
+      .then(function(canvas){
+        var k = canvas.width / PDF_CONTENT_PX;
+        var pdf = new window.jspdf.jsPDF({unit: "mm", format: "a4", orientation: "portrait", compress: true});
+        for(var i = 0; i < breaks.length - 1; i++){
+          var y0 = Math.round(breaks[i]*k), y1 = Math.min(canvas.height, Math.round(breaks[i+1]*k));
+          if(y1 - y0 < 2) continue;
+          var page = document.createElement("canvas");
+          page.width = canvas.width;
+          page.height = y1 - y0;
+          var ctx = page.getContext("2d");
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, page.width, page.height);
+          ctx.drawImage(canvas, 0, y0, canvas.width, y1 - y0, 0, 0, canvas.width, y1 - y0);
+          if(i > 0) pdf.addPage();
+          pdf.addImage(page.toDataURL("image/jpeg", 0.92), "JPEG", PDF_MARGIN_MM, PDF_MARGIN_MM, PDF_CONTENT_MM, (y1 - y0) / k / pxPerMm);
+        }
+        return pdf.output("blob");
+      });
+  }).then(function(blob){ host.remove(); return blob; },
+          function(err){ host.remove(); throw err; });
+}
+
+function sharePdfFile(file){
+  return navigator.share({files: [file], title: file.name});
+}
+function downloadPdf(blob, name){
+  var url = URL.createObjectURL(blob);
+  var a = document.createElement("a");
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function(){ URL.revokeObjectURL(url); }, 4000);
+}
+
+var pdfBusy = false;
 document.getElementById("btnPrint").addEventListener("click", function(){
   if(!lastComputedOffer){ alert("Bitte zuerst ein Angebot erstellen."); return; }
-  window.print();
+  if(pdfBusy) return;
+  pdfBusy = true;
+  var name = pdfFileName(lastComputedOffer);
+  pdfOverlay('<div class="pdf-spinner"></div><p>PDF wird erstellt …</p>');
+  loadPdfLibs().then(buildOfferPdf).then(function(blob){
+    pdfBusy = false;
+    var file = null;
+    try{ file = new File([blob], name, {type: "application/pdf"}); }catch(e){}
+    var canShare = file && navigator.canShare && navigator.canShare({files: [file]});
+    if(!canShare){
+      closePdfOverlay();
+      downloadPdf(blob, name);
+      return;
+    }
+    // sharing needs a fresh tap after the (async) rendering, so ask for one
+    var ov = pdfOverlay('<p><b>PDF ist fertig.</b><br><span class="field-note">'+name+'</span></p>'+
+      '<button class="btn btn-gold" id="btnPdfShare">📤 PDF teilen / sichern</button>'+
+      '<button class="btn btn-outline" id="btnPdfClose">Schließen</button>');
+    ov.querySelector("#btnPdfShare").addEventListener("click", function(){
+      sharePdfFile(file).then(closePdfOverlay, function(err){
+        if(err && err.name === "AbortError") return;
+        closePdfOverlay();
+        downloadPdf(blob, name);
+      });
+    });
+    ov.querySelector("#btnPdfClose").addEventListener("click", closePdfOverlay);
+  }).catch(function(err){
+    pdfBusy = false;
+    closePdfOverlay();
+    alert("PDF konnte nicht erstellt werden: " + (err && err.message ? err.message : err));
+  });
 });
 
 document.getElementById("btnMail").addEventListener("click", function(){
@@ -2209,7 +2378,7 @@ document.getElementById("btnMail").addEventListener("click", function(){
     roomLines+"\n"+
     ((offer.discountAmount>0 && offer.discountShow) ? (UI_L10N[lang].discount+": -"+fmtMoney(offer.discountAmount)+"\n") : "")+
     UI_L10N[lang].grandTotal+": "+fmtMoney(offer.grandTotal)+"\n\n"+
-    "Hinweis: Bitte das PDF zuvor über „Drucken / PDF“ erzeugen (im Druckdialog „In Dateien sichern“ / „Als PDF sichern“ wählen) und dieser E-Mail manuell anhängen.";
+    "Hinweis: Das PDF über „PDF erstellen“ erzeugen und dieser E-Mail anhängen (oder das PDF direkt über „PDF teilen“ an Mail senden).";
   var mailto = "mailto:?subject="+encodeURIComponent(subject)+"&body="+encodeURIComponent(body);
   window.location.href = mailto;
 });
