@@ -462,7 +462,7 @@ table.pricetable tr.roomsub td{font-weight:700;color:var(--navy);border-bottom:2
       <button class="btn btn-outline" id="btnAddOfferRoom">+ Weiteres Zimmer hinzufügen</button>
       <label class="check-row" id="o_showImagesRow" style="display:none;"><input type="checkbox" id="o_showImages" checked> Zimmerbilder im Angebot anzeigen</label>
       <label class="check-row"><input type="checkbox" id="o_showCancellation" checked> Stornierungsbedingungen im Angebot anzeigen</label>
-      <label class="check-row"><input type="checkbox" id="o_includeTax"> Kurtaxe im Zimmerpreis inkludieren (nicht separat ausweisen)</label>
+      <label class="check-row"><input type="checkbox" id="o_includeTax"> Kurtaxe ist im Zimmerpreis enthalten (keine Kurtaxe berechnen, Hinweis „inkl. Kurtaxe“)</label>
 
       <h3>Zusatzleistungen</h3>
       <div id="o_services"></div>
@@ -1792,16 +1792,8 @@ function computeOffer(){
   var missingSeason = false, missingTax = false;
 
   // accommodation: per room position, per night, then merged into segments
+  // room prices already contain the city tax: nothing is calculated or added
   var includeTax = document.getElementById("o_includeTax").checked;
-  function nightTaxFor(date, adultsCount, childCounts){
-    var tp = getTaxPeriodForDate(date);
-    if(!tp) return 0;
-    var amt = adultsCount * (STATE.data.cityTax[tp.id].adult || 0);
-    STATE.data.childCategories.forEach(function(cat, idx){
-      if(childCounts[idx]>0) amt += childCounts[idx] * (STATE.data.cityTax[tp.id][cat.kurtaxeCategory] || 0);
-    });
-    return amt;
-  }
 
   var roomItems = offerRooms.map(function(or){
     var room = findById(STATE.data.rooms, or.roomId);
@@ -1818,14 +1810,12 @@ function computeOffer(){
         var c = or.children[idx];
         if(c>0) childrenPrice += c * childNightPrice(cat, roomPrice);
       });
-      // with included city tax, lines must also split where the nightly tax changes
-      var taxNight = includeTax ? nightTaxFor(date, or.adults, or.children) : 0;
       var seasonId = season?season.id:null;
       var last = segments[segments.length-1];
-      if(last && last.roomPrice===roomPrice && last.childrenPrice===childrenPrice && last.seasonId===seasonId && last.taxNight===taxNight){
-        last.nights++; last.subtotal += roomPrice+childrenPrice; last.tax += taxNight;
+      if(last && last.roomPrice===roomPrice && last.childrenPrice===childrenPrice && last.seasonId===seasonId){
+        last.nights++; last.subtotal += roomPrice+childrenPrice;
       } else {
-        segments.push({seasonId:seasonId, seasonName:season?season.name:null, roomPrice:roomPrice, childrenPrice:childrenPrice, nights:1, subtotal:roomPrice+childrenPrice, taxNight:taxNight, tax:taxNight});
+        segments.push({seasonId:seasonId, seasonName:season?season.name:null, roomPrice:roomPrice, childrenPrice:childrenPrice, nights:1, subtotal:roomPrice+childrenPrice});
       }
     }
     return {
@@ -1863,7 +1853,7 @@ function computeOffer(){
     return segs;
   }
   roomItems.forEach(function(it){
-    it.taxSegments = buildTaxSegments(it.adults, it.children);
+    it.taxSegments = includeTax ? [] : buildTaxSegments(it.adults, it.children);
     it.taxSubtotal = it.taxSegments.reduce(function(s,seg){return s+seg.subtotal;},0);
   });
 
@@ -1988,7 +1978,7 @@ function renderPreview(offer){
       var label = multi
         ? (itemRates[i]?itemRates[i].name[lang]:"") + (seg.seasonName?(" ("+locName(seg.seasonName)+")"):"")
         : (itemRooms[i]?itemRooms[i].name[lang]:"") + ", " + (itemRates[i]?itemRates[i].name[lang]:"") + (seg.seasonName?(" ("+locName(seg.seasonName)+")"):"");
-      var o = { label: label, nights: seg.nights, perNight: seg.roomPrice+seg.childrenPrice, subtotal: seg.subtotal, tax: offer.includeTax ? (seg.tax||0) : 0 };
+      var o = { label: label, nights: seg.nights, perNight: seg.roomPrice+seg.childrenPrice, subtotal: seg.subtotal };
       flatSegs.push(o);
       return o;
     });
@@ -2055,10 +2045,8 @@ function renderPreview(offer){
       priceRows += '<tr class="roomhead"><td colspan="2">'+L.roomLine+' '+(i+1)+' – '+(itemRooms[i]?itemRooms[i].name[lang]:"")+'</td></tr>';
     }
     itemSegs[i].forEach(function(seg){
-      // seg.subtotal is accommodation only (discounts apply there); included tax is added for display
-      var shown = seg.subtotal + seg.tax;
-      var note = fmtMoney(shown/seg.nights)+' '+L.perNight + (offer.includeTax ? (', '+L.inclTax) : '');
-      priceRows += '<tr><td>'+nightsLabel(seg.nights)+' – '+seg.label+'<div class="field-note">'+note+'</div></td><td class="num">'+fmtMoney(shown)+'</td></tr>';
+      var note = fmtMoney(seg.subtotal/seg.nights)+' '+L.perNight + (offer.includeTax ? (', '+L.inclTax) : '');
+      priceRows += '<tr><td>'+nightsLabel(seg.nights)+' – '+seg.label+'<div class="field-note">'+note+'</div></td><td class="num">'+fmtMoney(seg.subtotal)+'</td></tr>';
     });
     if(hasItemDisc && offer.discountShow && (it.discountAmount||0)>0){
       var dl = L.discount;
