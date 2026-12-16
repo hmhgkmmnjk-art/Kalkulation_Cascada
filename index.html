@@ -462,6 +462,7 @@ table.pricetable tr.roomsub td{font-weight:700;color:var(--navy);border-bottom:2
       <button class="btn btn-outline" id="btnAddOfferRoom">+ Weiteres Zimmer hinzufügen</button>
       <label class="check-row" id="o_showImagesRow" style="display:none;"><input type="checkbox" id="o_showImages" checked> Zimmerbilder im Angebot anzeigen</label>
       <label class="check-row"><input type="checkbox" id="o_showCancellation" checked> Stornierungsbedingungen im Angebot anzeigen</label>
+      <label class="check-row"><input type="checkbox" id="o_includeTax"> Kurtaxe im Zimmerpreis inkludieren (nicht separat ausweisen)</label>
 
       <h3>Zusatzleistungen</h3>
       <div id="o_services"></div>
@@ -525,7 +526,7 @@ var UI_L10N = {
     roomLine:"Zimmer", taxLine:"Kurtaxe", perNight:"pro Nacht", perPersonNight:"pro Person/Nacht",
     discount:"Rabatt", subtotal:"Zwischensumme",
     persons:"Personen", person:"Person", once:"einmalig", night:"Nacht",
-    fromClock:"ab", untilClock:"bis", clockSuffix:" Uhr", adult:"Erwachsener"
+    fromClock:"ab", untilClock:"bis", clockSuffix:" Uhr", adult:"Erwachsener", inclTax:"inkl. Kurtaxe"
   },
   en:{
     nights:"nights", offerFor:"Offer for", offerDate:"Offer date", validUntil:"Valid until",
@@ -537,7 +538,7 @@ var UI_L10N = {
     roomLine:"Room", taxLine:"City tax", perNight:"per night", perPersonNight:"per person/night",
     discount:"Discount", subtotal:"Subtotal",
     persons:"persons", person:"person", once:"one-time", night:"night",
-    fromClock:"from", untilClock:"until", clockSuffix:"", adult:"Adult"
+    fromClock:"from", untilClock:"until", clockSuffix:"", adult:"Adult", inclTax:"incl. city tax"
   },
   hr:{
     nights:"noćenja", offerFor:"Ponuda za", offerDate:"Datum ponude", validUntil:"Vrijedi do",
@@ -549,7 +550,7 @@ var UI_L10N = {
     roomLine:"Soba", taxLine:"Boravišna pristojba", perNight:"po noćenju", perPersonNight:"po osobi/noćenju",
     discount:"Popust", subtotal:"Međuzbroj",
     persons:"osobe", person:"osoba", once:"jednokratno", night:"noćenje",
-    fromClock:"od", untilClock:"do", clockSuffix:" h", adult:"Odrasla osoba"
+    fromClock:"od", untilClock:"do", clockSuffix:" h", adult:"Odrasla osoba", inclTax:"uklj. boravišna pristojba"
   }
 };
 
@@ -1791,6 +1792,17 @@ function computeOffer(){
   var missingSeason = false, missingTax = false;
 
   // accommodation: per room position, per night, then merged into segments
+  var includeTax = document.getElementById("o_includeTax").checked;
+  function nightTaxFor(date, adultsCount, childCounts){
+    var tp = getTaxPeriodForDate(date);
+    if(!tp) return 0;
+    var amt = adultsCount * (STATE.data.cityTax[tp.id].adult || 0);
+    STATE.data.childCategories.forEach(function(cat, idx){
+      if(childCounts[idx]>0) amt += childCounts[idx] * (STATE.data.cityTax[tp.id][cat.kurtaxeCategory] || 0);
+    });
+    return amt;
+  }
+
   var roomItems = offerRooms.map(function(or){
     var room = findById(STATE.data.rooms, or.roomId);
     var rate = findById(STATE.data.rates, or.rateId);
@@ -1806,12 +1818,14 @@ function computeOffer(){
         var c = or.children[idx];
         if(c>0) childrenPrice += c * childNightPrice(cat, roomPrice);
       });
+      // with included city tax, lines must also split where the nightly tax changes
+      var taxNight = includeTax ? nightTaxFor(date, or.adults, or.children) : 0;
       var seasonId = season?season.id:null;
       var last = segments[segments.length-1];
-      if(last && last.roomPrice===roomPrice && last.childrenPrice===childrenPrice && last.seasonId===seasonId){
-        last.nights++; last.subtotal += roomPrice+childrenPrice;
+      if(last && last.roomPrice===roomPrice && last.childrenPrice===childrenPrice && last.seasonId===seasonId && last.taxNight===taxNight){
+        last.nights++; last.subtotal += roomPrice+childrenPrice; last.tax += taxNight;
       } else {
-        segments.push({seasonId:seasonId, seasonName:season?season.name:null, roomPrice:roomPrice, childrenPrice:childrenPrice, nights:1, subtotal:roomPrice+childrenPrice});
+        segments.push({seasonId:seasonId, seasonName:season?season.name:null, roomPrice:roomPrice, childrenPrice:childrenPrice, nights:1, subtotal:roomPrice+childrenPrice, taxNight:taxNight, tax:taxNight});
       }
     }
     return {
@@ -1904,6 +1918,7 @@ function computeOffer(){
     roomItems: roomItems,
     showImages: document.getElementById("o_showImages").checked,
     showCancellation: document.getElementById("o_showCancellation").checked,
+    includeTax: includeTax,
     adults: totalAdults, children: totalChildCounts,
     serviceItems: serviceItems, servicesTotal: servicesTotal,
     roomTotal: roomTotal, taxTotal: taxTotal,
@@ -1973,7 +1988,7 @@ function renderPreview(offer){
       var label = multi
         ? (itemRates[i]?itemRates[i].name[lang]:"") + (seg.seasonName?(" ("+locName(seg.seasonName)+")"):"")
         : (itemRooms[i]?itemRooms[i].name[lang]:"") + ", " + (itemRates[i]?itemRates[i].name[lang]:"") + (seg.seasonName?(" ("+locName(seg.seasonName)+")"):"");
-      var o = { label: label, nights: seg.nights, perNight: seg.roomPrice+seg.childrenPrice, subtotal: seg.subtotal };
+      var o = { label: label, nights: seg.nights, perNight: seg.roomPrice+seg.childrenPrice, subtotal: seg.subtotal, tax: offer.includeTax ? (seg.tax||0) : 0 };
       flatSegs.push(o);
       return o;
     });
@@ -2040,7 +2055,10 @@ function renderPreview(offer){
       priceRows += '<tr class="roomhead"><td colspan="2">'+L.roomLine+' '+(i+1)+' – '+(itemRooms[i]?itemRooms[i].name[lang]:"")+'</td></tr>';
     }
     itemSegs[i].forEach(function(seg){
-      priceRows += '<tr><td>'+nightsLabel(seg.nights)+' – '+seg.label+'<div class="field-note">'+fmtMoney(seg.perNight)+' '+L.perNight+'</div></td><td class="num">'+fmtMoney(seg.subtotal)+'</td></tr>';
+      // seg.subtotal is accommodation only (discounts apply there); included tax is added for display
+      var shown = seg.subtotal + seg.tax;
+      var note = fmtMoney(shown/seg.nights)+' '+L.perNight + (offer.includeTax ? (', '+L.inclTax) : '');
+      priceRows += '<tr><td>'+nightsLabel(seg.nights)+' – '+seg.label+'<div class="field-note">'+note+'</div></td><td class="num">'+fmtMoney(shown)+'</td></tr>';
     });
     if(hasItemDisc && offer.discountShow && (it.discountAmount||0)>0){
       var dl = L.discount;
@@ -2048,7 +2066,9 @@ function renderPreview(offer){
       priceRows += '<tr><td><b>'+dl+'</b></td><td class="num">&minus;'+fmtMoney(it.discountAmount)+'</td></tr>';
     }
     // legacy offers store tax at offer level; new ones per room item
-    priceRows += taxRowsFor(it.adults||0, it.children||[], it.taxSegments || (!multi ? offer.taxSegments : []));
+    if(!offer.includeTax){
+      priceRows += taxRowsFor(it.adults||0, it.children||[], it.taxSegments || (!multi ? offer.taxSegments : []));
+    }
     if(multi){
       var segSum = itemSegs[i].reduce(function(s,x){return s+x.subtotal;},0);
       var shownDisc = (hasItemDisc && offer.discountShow) ? (it.discountAmount||0) : 0;
